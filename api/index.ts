@@ -1,7 +1,18 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { app } from '../server/app';
+import { ensureDbReady } from '../server/db';
 
-export default function handler(req: IncomingMessage, res: ServerResponse) {
+export default async function handler(req: IncomingMessage, res: ServerResponse) {
+  try {
+    await ensureDbReady();
+  } catch (err) {
+    console.error('CRITICAL Database initialization error on Vercel:', err);
+    res.statusCode = 500;
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({ error: err instanceof Error ? err.message : 'Database initialization failed.' }));
+    return;
+  }
+
   const rawUrl = req.url || '/';
   const parsed = new URL(rawUrl, 'http://localhost');
   const vpath = parsed.searchParams.get('__vpath');
