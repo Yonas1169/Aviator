@@ -1,4 +1,3 @@
-import 'dotenv/config';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import express from 'express';
@@ -999,11 +998,13 @@ app.get('/api/admin/audit-logs', requireAdmin, (_req, res) => {
   res.json({ logs });
 });
 
-// Multer error handler
-app.use((err: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+// Multer & fallback JSON error handlers
+app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
   if (err && typeof err === 'object' && 'code' in err && (err as { code?: string }).code === 'LIMIT_FILE_SIZE') {
     res.status(400).json({ error: 'Screenshot file size must not exceed 5 MB.' });
     return;
   }
-  next(err);
+  console.error('Unhandled API error:', err);
+  const message = err instanceof Error ? err.message : 'Internal server error.';
+  res.status(500).json({ error: message });
 });

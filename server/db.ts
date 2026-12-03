@@ -1,21 +1,38 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { createRequire } from 'node:module';
 
-export const DATA_DIR = process.env.DATA_DIR
-  ? path.resolve(process.env.DATA_DIR)
-  : process.env.VERCEL
-    ? path.join('/tmp', 'aviator-data')
-    : path.resolve(process.cwd(), 'data');
+function resolveWritableDataDir(): string {
+  if (process.env.DATA_DIR) {
+    return path.resolve(process.env.DATA_DIR);
+  }
+  if (process.env.VERCEL || process.env.VERCEL_ENV || process.env.AWS_LAMBDA_FUNCTION_NAME) {
+    return path.join('/tmp', 'aviator-data');
+  }
+  const localDir = path.resolve(process.cwd(), 'data');
+  try {
+    if (!fs.existsSync(localDir)) {
+      fs.mkdirSync(localDir, { recursive: true });
+    }
+    fs.accessSync(localDir, fs.constants.W_OK);
+    return localDir;
+  } catch {
+    return path.join('/tmp', 'aviator-data');
+  }
+}
 
+export const DATA_DIR = resolveWritableDataDir();
 export const UPLOAD_DIR = path.resolve(DATA_DIR, 'uploads');
 
-if (!fs.existsSync(DATA_DIR)) {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-}
-if (!fs.existsSync(UPLOAD_DIR)) {
-  fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+try {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+  if (!fs.existsSync(UPLOAD_DIR)) {
+    fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+  }
+} catch {
+  // Handled gracefully if directory already exists or is constrained
 }
 
 export interface DbRunResult {
@@ -35,21 +52,10 @@ export interface DbAdapter {
 }
 
 const DB_PATH = path.join(DATA_DIR, 'aviator.db');
-const require = createRequire(import.meta.url);
 
 let rawDb: DbAdapter | null = null;
 let schemaInitialized = false;
 let initPromise: Promise<void> | null = null;
-
-// Try synchronous native node:sqlite first (Node 22.13+ and AI Studio)
-try {
-  const sqliteMod = require('node:sqlite') as {
-    DatabaseSync: new (filename: string) => DbAdapter;
-  };
-  rawDb = new sqliteMod.DatabaseSync(DB_PATH);
-} catch {
-  rawDb = null;
-}
 
 // Compute provably fair crash multiplier from cryptographic seeds
 export function computeCrashMultiplier(serverSeed: string, clientSeed: string, nonce: number): number {
@@ -224,8 +230,20 @@ function initializeSchemaAndSeeds(adapter: DbAdapter) {
   }
 }
 
+async function createNativeSqliteAdapter(): Promise<DbAdapter | null> {
+  try {
+    const sqliteMod = (await import('node:sqlite')) as unknown as {
+      DatabaseSync: new (filename: string) => DbAdapter;
+    };
+    return new sqliteMod.DatabaseSync(DB_PATH);
+  } catch {
+    return null;
+  }
+}
+
 async function createSqlJsAdapter(): Promise<DbAdapter> {
-  const initSqlJs = require('sql.js/dist/sql-wasm-inline.js') as () => Promise<{
+  const sqlMod = (await import('sql.js/dist/sql-wasm-inline.js')) as unknown as { default?: unknown };
+  const initSqlJs = (sqlMod.default ?? sqlMod) as () => Promise<{
     Database: new (data?: ArrayLike<number>) => {
       exec(sql: string): void;
       prepare(sql: string): {
@@ -343,11 +361,16 @@ export async function ensureDbReady(): Promise<void> {
   }
   if (!initPromise) {
     initPromise = (async () => {
-      rawDb = await createSqlJsAdapter();
+      rawDb = (await createNativeSqliteAdapter()) || (await createSqlJsAdapter());
       initializeSchemaAndSeeds(rawDb);
     })();
   }
-  return initPromise;
+  try {
+    await initPromise;
+  } catch (err) {
+    initPromise = null;
+    throw err;
+  }
 }
 
 function getReadyDbSync(): DbAdapter {

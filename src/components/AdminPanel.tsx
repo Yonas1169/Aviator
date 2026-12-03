@@ -41,6 +41,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 }) => {
   // Auth state
   const [needsSetup, setNeedsSetup] = useState<boolean | null>(null);
+  const [statusError, setStatusError] = useState<string | null>(null);
   const [email, setEmail] = useState('yonasdesalegntak@gmail.com');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -63,12 +64,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   useEffect(() => {
     if (user?.role === 'admin') return;
+    setStatusError(null);
     apiFetch<{ needsSetup: boolean; adminEmailHint: string }>('/api/admin/status')
       .then((res) => {
         setNeedsSetup(res.needsSetup);
         if (res.adminEmailHint) setEmail(res.adminEmailHint);
       })
-      .catch(() => setNeedsSetup(false));
+      .catch((err) => {
+        setNeedsSetup(false);
+        setStatusError(err instanceof Error ? err.message : 'Unable to reach admin API.');
+      });
   }, [user?.role]);
 
   const loadAdminDeposits = () => {
@@ -252,6 +257,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </p>
             </div>
           </div>
+
+          {statusError && (
+            <div className="rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-xs text-rose-700 font-medium">
+              {statusError}
+            </div>
+          )}
 
           <form onSubmit={handleAdminAuth} className="space-y-4">
             <div className="space-y-1.5">
