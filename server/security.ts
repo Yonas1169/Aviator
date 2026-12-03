@@ -1,12 +1,28 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import type { NextFunction, Request, Response } from 'express';
-import { db, logAudit, UPLOAD_DIR } from './db.ts';
+import { DATA_DIR, db, logAudit, UPLOAD_DIR } from './db';
 
-// Ephemeral fallback signing key in memory if SESSION_SECRET is not set in env
-const SIGNING_KEY = process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16
-  ? process.env.SESSION_SECRET
-  : crypto.randomBytes(32).toString('hex');
+function resolveSigningKey(): string {
+  if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16) {
+    return process.env.SESSION_SECRET;
+  }
+  const keyFile = path.join(DATA_DIR, '.session_secret');
+  try {
+    if (fs.existsSync(keyFile)) {
+      const existing = fs.readFileSync(keyFile, 'utf8').trim();
+      if (existing.length >= 32) return existing;
+    }
+    const generated = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(keyFile, generated, { mode: 0o600 });
+    return generated;
+  } catch {
+    return crypto.randomBytes(32).toString('hex');
+  }
+}
+
+const SIGNING_KEY = resolveSigningKey();
 
 export interface AuthTokenPayload {
   sub: number | 'admin';

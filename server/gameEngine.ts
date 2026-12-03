@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import type { WebSocket } from 'ws';
-import { computeCrashMultiplier, db } from './db.ts';
+import { computeCrashMultiplier, db } from './db';
+
+const IS_SERVERLESS = Boolean(process.env.VERCEL);
 
 export type GamePhase = 'waiting' | 'flying' | 'crashed';
 
@@ -40,9 +42,13 @@ class AviatorGameEngine {
   private flightStartedAt = 0;
   private tickTimer: ReturnType<typeof setInterval> | null = null;
   private phaseTimer: ReturnType<typeof setTimeout> | null = null;
+  private crashedAtMs = 0;
+  private initialized = false;
   private clients = new Set<ClientConnection>();
 
-  constructor() {
+  private ensureInitialized() {
+    if (this.initialized) return;
+    this.initialized = true;
     const row = db.prepare('SELECT MAX(round_number) as maxRound FROM rounds').get() as { maxRound: number | null };
     this.roundNumber = (row?.maxRound || 0) + 1;
     // Mark any leftover orphaned active bets from previous server restart as refunded safely
@@ -72,6 +78,7 @@ class AviatorGameEngine {
   }
 
   public registerClient(conn: ClientConnection) {
+    this.ensureInitialized();
     this.clients.add(conn);
   }
 
@@ -97,7 +104,51 @@ class AviatorGameEngine {
     }
   }
 
+  private syncServerlessClock() {
+    this.ensureInitialized();
+    if (!IS_SERVERLESS) return;
+    const now = Date.now();
+    for (let step = 0; step < 5; step++) {
+      if (this.phase === 'waiting') {
+        if (now < this.waitingEndsAt) break;
+        this.flightStartedAt = this.waitingEndsAt;
+        this.phase = 'flying';
+        this.currentMultiplier = 1.0;
+        if (this.crashMultiplier <= 1.0) {
+          this.finalizeCrash(this.flightStartedAt);
+          continue;
+        }
+      }
+
+      if (this.phase === 'flying') {
+        const elapsedSec = Math.max(0, (now - this.flightStartedAt) / 1000);
+        const computed = Math.max(1.0, Number(Math.exp(0.068 * elapsedSec).toFixed(2)));
+        if (computed >= this.crashMultiplier) {
+          this.currentMultiplier = this.crashMultiplier;
+          this.processAutoCashouts(this.crashMultiplier);
+          const crashElapsedMs = (Math.log(Math.max(1.0, this.crashMultiplier)) / 0.068) * 1000;
+          this.finalizeCrash(this.flightStartedAt + crashElapsedMs);
+          continue;
+        }
+        this.currentMultiplier = computed;
+        this.processAutoCashouts(computed);
+        break;
+      }
+
+      if (this.phase === 'crashed') {
+        if (now < this.crashedAtMs + CRASH_HOLD_MS) break;
+        this.roundNumber += 1;
+        this.startWaitingPhase();
+        if (now - (this.crashedAtMs + CRASH_HOLD_MS) > 30000) {
+          this.waitingEndsAt = now + WAITING_DURATION_MS;
+        }
+        break;
+      }
+    }
+  }
+
   public getPublicState(userId?: number | null) {
+    this.syncServerlessClock();
     const activeBets = this.getBetsForRound(this.roundNumber);
     const nextRoundBets = userId ? this.getUserBetsForRound(this.roundNumber + 1, userId) : [];
     const recentHistory = db
@@ -164,9 +215,11 @@ class AviatorGameEngine {
       bets,
     });
 
-    this.phaseTimer = setTimeout(() => {
-      this.startFlyingPhase();
-    }, WAITING_DURATION_MS);
+    if (!IS_SERVERLESS) {
+      this.phaseTimer = setTimeout(() => {
+        this.startFlyingPhase();
+      }, WAITING_DURATION_MS);
+    }
   }
 
   private startFlyingPhase() {
@@ -228,15 +281,16 @@ class AviatorGameEngine {
     }
   }
 
-  private crashRound() {
+  private finalizeCrash(atMs = Date.now()) {
     if (this.tickTimer) {
       clearInterval(this.tickTimer);
       this.tickTimer = null;
     }
 
     this.phase = 'crashed';
-    const crashedAtIso = new Date().toISOString();
-    const startedAtIso = new Date(this.flightStartedAt).toISOString();
+    this.crashedAtMs = atMs;
+    const crashedAtIso = new Date(atMs).toISOString();
+    const startedAtIso = new Date(this.flightStartedAt || atMs).toISOString();
 
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -245,7 +299,7 @@ class AviatorGameEngine {
       );
 
       db.prepare(
-        `INSERT INTO rounds (round_number, crash_multiplier, server_seed, server_seed_hash, client_seed, nonce, started_at, crashed_at)
+        `INSERT OR IGNORE INTO rounds (round_number, crash_multiplier, server_seed, server_seed_hash, client_seed, nonce, started_at, crashed_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(
         this.roundNumber,
@@ -276,11 +330,16 @@ class AviatorGameEngine {
       crashedAt: crashedAtIso,
       bets: finalBets,
     });
+  }
 
-    this.phaseTimer = setTimeout(() => {
-      this.roundNumber += 1;
-      this.startWaitingPhase();
-    }, CRASH_HOLD_MS);
+  private crashRound() {
+    this.finalizeCrash(Date.now());
+    if (!IS_SERVERLESS) {
+      this.phaseTimer = setTimeout(() => {
+        this.roundNumber += 1;
+        this.startWaitingPhase();
+      }, CRASH_HOLD_MS);
+    }
   }
 
   public placeBet(
@@ -290,6 +349,7 @@ class AviatorGameEngine {
     rawAmount: number,
     rawAutoCashout: number | null
   ): { ok: true; bet: ActiveBetRecord; newBalance: number; queued: boolean } | { ok: false; error: string } {
+    this.syncServerlessClock();
     const amount = Number(Number(rawAmount).toFixed(2));
     if (!Number.isFinite(amount) || amount < 10 || amount > 50000) {
       return { ok: false, error: 'Bet amount must be between 10 ETB and 50,000 ETB.' };
@@ -372,6 +432,7 @@ class AviatorGameEngine {
     userId: number,
     panelIndex: 1 | 2
   ): { ok: true; newBalance: number; roundNumber: number } | { ok: false; error: string } {
+    this.syncServerlessClock();
     db.exec('BEGIN IMMEDIATE');
     try {
       // User can cancel a bet for waiting current round OR queued next round
@@ -409,6 +470,7 @@ class AviatorGameEngine {
     userId: number,
     panelIndex: 1 | 2
   ): { ok: true; bet: ActiveBetRecord; newBalance: number } | { ok: false; error: string } {
+    this.syncServerlessClock();
     if (this.phase !== 'flying') {
       return { ok: false, error: 'Cash out is only available while the plane is in flight.' };
     }
