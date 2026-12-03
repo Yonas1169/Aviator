@@ -2,7 +2,8 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "functions": {
     "api/index.ts": {
-      "includeFiles": "server/**"
+      "includeFiles": "node_modules/sql.js/dist/sql-wasm-inline.js",
+      "maxDuration": 15
     }
   },
   "rewrites": [
