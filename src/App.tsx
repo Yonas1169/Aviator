@@ -21,11 +21,22 @@ interface ToastMessage {
   tone: 'info' | 'error' | 'success';
 }
 
+function isAdminLocation(): boolean {
+  if (typeof window === 'undefined') return false;
+  const path = window.location.pathname.replace(/\/+$/, '');
+  const hash = window.location.hash.toLowerCase();
+  const params = new URLSearchParams(window.location.search);
+  return (
+    path === '/admin' ||
+    hash === '#/admin' ||
+    hash === '#admin' ||
+    params.get('admin') === '1' ||
+    params.get('page') === 'admin'
+  );
+}
+
 function getInitialView(): AppView {
-  if (typeof window !== 'undefined' && window.location.pathname === '/admin') {
-    return 'admin';
-  }
-  return 'home';
+  return isAdminLocation() ? 'admin' : 'home';
 }
 
 export default function App() {
@@ -40,15 +51,15 @@ export default function App() {
     setActiveView(view);
     if (typeof window !== 'undefined') {
       const targetPath = view === 'admin' ? '/admin' : '/';
-      if (window.location.pathname !== targetPath) {
+      if (window.location.pathname !== targetPath || window.location.hash || window.location.search) {
         window.history.pushState(null, '', targetPath);
       }
     }
   }, []);
 
   useEffect(() => {
-    const onPopState = () => {
-      setActiveView(window.location.pathname === '/admin' ? 'admin' : 'home');
+    const syncFromLocation = () => {
+      setActiveView(isAdminLocation() ? 'admin' : 'home');
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'a') {
@@ -56,10 +67,12 @@ export default function App() {
         navigateTo(activeView === 'admin' ? 'home' : 'admin');
       }
     };
-    window.addEventListener('popstate', onPopState);
+    window.addEventListener('popstate', syncFromLocation);
+    window.addEventListener('hashchange', syncFromLocation);
     window.addEventListener('keydown', onKeyDown);
     return () => {
-      window.removeEventListener('popstate', onPopState);
+      window.removeEventListener('popstate', syncFromLocation);
+      window.removeEventListener('hashchange', syncFromLocation);
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [activeView, navigateTo]);
