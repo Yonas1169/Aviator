@@ -2,13 +2,12 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "functions": {
     "api/index.ts": {
-      "includeFiles": "node_modules/sql.js/dist/sql-wasm-inline.js",
       "maxDuration": 15
     }
   },
   "rewrites": [
     {
-      "source": "/api/((?!index$).*)",
+      "source": "/api/(.*)",
       "destination": "/api/index?__vpath=$1"
     },
     {

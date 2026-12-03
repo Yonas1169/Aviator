@@ -4,10 +4,7 @@ import path from 'node:path';
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import { WebSocketServer } from 'ws';
-import { app } from './server/app';
-import { ensureDbReady } from './server/db';
-import { gameEngine, type ClientConnection } from './server/gameEngine';
-import { verifyAuthToken } from './server/security';
+import { app, ensureDbReady, gameEngine, verifyAuthToken, type ClientConnection } from './api/index';
 
 const PORT = Number(process.env.PORT) || 3000;
 
