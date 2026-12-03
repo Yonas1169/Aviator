@@ -1,0 +1,121 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedAdminEmail() {
+      return isSignedIn() && (
+        request.auth.token.email == 'yonasdesalegntak@gmail.com' ||
+        request.auth.token.email == 'yonasdesalegntak00@gmail.com'
+      );
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdminEmail() || (
+        isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidDepositRequest(data) {
+      return data.keys().hasAll([
+        'userId',
+        'userEmail',
+        'method',
+        'methodLabel',
+        'accountNumber',
+        'selectedAccount',
+        'amount',
+        'receiptFileName',
+        'receiptFileType',
+        'receiptFileSize',
+        'status',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'userId',
+        'userEmail',
+        'method',
+        'methodLabel',
+        'accountNumber',
+        'selectedAccount',
+        'amount',
+        'receiptFileName',
+        'receiptFileType',
+        'receiptFileSize',
+        'status',
+        'adminNote',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      isValidId(data.userId) &&
+      data.userEmail is string && data.userEmail.size() >= 3 && data.userEmail.size() <= 160 &&
+      data.method is string && data.method in ['cbe', 'telebirr', 'boa', 'awash'] &&
+      data.methodLabel is string && data.methodLabel.size() >= 2 && data.methodLabel.size() <= 64 &&
+      data.accountNumber is string && data.accountNumber.size() >= 4 && data.accountNumber.size() <= 64 &&
+      data.selectedAccount is string && data.selectedAccount.size() >= 4 && data.selectedAccount.size() <= 64 &&
+      data.amount is number && data.amount >= 1 && data.amount <= 1000000 &&
+      data.receiptFileName is string && data.receiptFileName.size() >= 1 && data.receiptFileName.size() <= 200 &&
+      data.receiptFileType is string && data.receiptFileType in ['image/jpeg', 'image/jpg', 'image/png', 'application/pdf'] &&
+      data.receiptFileSize is number && data.receiptFileSize > 0 && data.receiptFileSize <= 20971520 &&
+      data.status is string && data.status in ['pending', 'approved', 'rejected'] &&
+      (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 240)) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    match /test/connection {
+      allow get: if isSignedIn();
+    }
+
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && isSignedIn() && request.auth.uid == adminUid;
+      allow create, update, delete, list: if false;
+    }
+
+    match /deposit_requests/{requestId} {
+      allow get: if isValidId(requestId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isBootstrappedAdminEmail());
+
+      allow create: if isValidId(requestId) &&
+        isSignedIn() &&
+        isValidDepositRequest(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().status == 'pending' &&
+        !('adminNote' in incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(requestId) &&
+        isAdmin() &&
+        isValidDepositRequest(incoming()) &&
+        existing().status == 'pending' &&
+        incoming().status in ['approved', 'rejected'] &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'updatedAt']);
+
+      allow delete: if false;
+    }
+  }
+}

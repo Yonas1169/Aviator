@@ -1,0 +1,123 @@
+{
+  "entities": {
+    "DepositRequest": {
+      "title": "DepositRequest",
+      "description": "Bank transfer deposit request submitted by a user with receipt metadata and verification status.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the requesting user.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userEmail": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified email address of the requesting user.",
+          "maxLength": 160
+        },
+        "method": {
+          "type": "string",
+          "enum": ["cbe", "telebirr", "boa", "awash"],
+          "description": "Selected Ethiopian bank or mobile money method."
+        },
+        "methodLabel": {
+          "type": "string",
+          "description": "Human-readable payment card label.",
+          "maxLength": 64
+        },
+        "accountNumber": {
+          "type": "string",
+          "description": "Destination merchant/bank account number.",
+          "maxLength": 64
+        },
+        "selectedAccount": {
+          "type": "string",
+          "description": "Selected receiving or user bank account number.",
+          "maxLength": 64
+        },
+        "amount": {
+          "type": "number",
+          "description": "Deposit amount in ETB (configurable min/max limits within 1.00 to 1000000.00)."
+        },
+        "receiptFileName": {
+          "type": "string",
+          "description": "Uploaded receipt filename.",
+          "maxLength": 200
+        },
+        "receiptFileType": {
+          "type": "string",
+          "description": "Uploaded receipt MIME type.",
+          "maxLength": 80
+        },
+        "receiptFileSize": {
+          "type": "number",
+          "description": "Uploaded receipt file size in bytes (max 20 MB)."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected"],
+          "description": "Current verification status of the deposit request."
+        },
+        "adminNote": {
+          "type": "string",
+          "description": "Optional reviewer note added during admin approval or rejection.",
+          "maxLength": 240
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the request was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the request was last updated."
+        }
+      },
+      "required": [
+        "userId",
+        "userEmail",
+        "method",
+        "methodLabel",
+        "accountNumber",
+        "selectedAccount",
+        "amount",
+        "receiptFileName",
+        "receiptFileType",
+        "receiptFileSize",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminMember": {
+      "title": "AdminMember",
+      "description": "Trusted administrator marker document keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["email", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/deposit_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/DepositRequest" },
+      "description": "Bank transfer deposit requests created in pending state and reviewed by admins."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminMember" },
+      "description": "Trusted admin UID registry for role verification."
+    }
+  }
+}

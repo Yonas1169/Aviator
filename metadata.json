@@ -1,0 +1,6 @@
+{
+  "name": "Aviator Ethiopia — Live Crash & Analytics",
+  "description": "Real-time provably fair Aviator crash game with interactive multiplier analytics, Telebirr & CBE Bank deposits, and hardened admin verification.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
