@@ -148,6 +148,7 @@ interface InMemoryStore {
     sender_name: string;
     screenshot_filename: string;
     screenshot_mime: string;
+    screenshot_data?: string;
     status: 'pending' | 'approved' | 'rejected';
     admin_note?: string;
     reviewed_by?: string;
@@ -492,23 +493,25 @@ export const db = {
             const uid = Number(params[0]);
             return [...MEM_STORE.deposits].filter((d) => d.user_id === uid).reverse().slice(0, 30);
           }
-          if (clean.includes('where d.status = ?')) {
-            const st = String(params[0]);
-            return [...MEM_STORE.deposits]
-              .filter((d) => d.status === st)
-              .reverse()
-              .slice(0, 100)
-              .map((d) => {
-                const u = MEM_STORE.users.find((user) => user.id === d.user_id);
-                return { ...d, user_current_balance: u?.balance ?? 0 };
-              });
-          }
-          return [...MEM_STORE.deposits]
+          const filterParam = params[0] !== undefined ? String(params[0]).trim() : 'all';
+          const filtered = (!filterParam || filterParam === 'all')
+            ? [...MEM_STORE.deposits]
+            : [...MEM_STORE.deposits].filter((d) => d.status === filterParam);
+
+          return filtered
             .sort((a, b) => (a.status === 'pending' ? -1 : 1))
             .slice(0, 100)
-            .map((d) => {
+            .map((d, idx) => {
               const u = MEM_STORE.users.find((user) => user.id === d.user_id);
-              return { ...d, user_current_balance: u?.balance ?? 0 };
+              const { screenshot_data, ...rest } = d;
+              return {
+                ...rest,
+                user_current_balance: u?.balance ?? 0,
+                screenshot_data_url:
+                  screenshot_data && (d.status === 'pending' || idx < 20)
+                    ? `data:${d.screenshot_mime || 'image/jpeg'};base64,${screenshot_data}`
+                    : undefined,
+              };
             });
         }
 
@@ -680,6 +683,7 @@ export const db = {
             sender_name: String(params[7]),
             screenshot_filename: String(params[8]),
             screenshot_mime: String(params[9]),
+            screenshot_data: params[10] ? String(params[10]) : undefined,
             status: 'pending' as const,
             created_at: new Date().toISOString(),
           };
@@ -812,8 +816,51 @@ export function revokeToken(jti: string, exp: number) {
 
 export function extractBearerToken(req: Request): string | null {
   const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
-  return authHeader.slice(7).trim();
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    return authHeader.slice(7).trim();
+  }
+  const queryToken = req.query?.token;
+  if (typeof queryToken === 'string' && queryToken.trim().length > 0) {
+    return queryToken.trim();
+  }
+  return null;
+}
+
+function ensureUserFromAuthPayload(payload: AuthTokenPayload): { id: number; is_frozen: number } {
+  const lowerEmail = payload.email.trim().toLowerCase();
+  let user = MEM_STORE.users.find((u) => u.email.toLowerCase() === lowerEmail);
+
+  if (!user && typeof payload.sub === 'number') {
+    const byId = MEM_STORE.users.find((u) => u.id === payload.sub);
+    if (byId && (!byId.email || byId.email.toLowerCase() === lowerEmail)) {
+      user = byId;
+    }
+  }
+
+  if (!user) {
+    const phoneMatch = lowerEmail.endsWith('@phone.aviator.et') ? lowerEmail.split('@')[0] : '';
+    const desiredId =
+      typeof payload.sub === 'number' && !MEM_STORE.users.some((u) => u.id === payload.sub)
+        ? payload.sub
+        : MEM_STORE.users.reduce((max, u) => Math.max(max, u.id), 0) + 1;
+
+    user = {
+      id: desiredId,
+      email: payload.email,
+      username: payload.username || `Player_${desiredId}`,
+      full_name: payload.username || 'Player',
+      phone: phoneMatch,
+      password_hash: '',
+      role: 'user',
+      balance: 0,
+      is_frozen: 0,
+      created_at: new Date().toISOString(),
+    };
+    MEM_STORE.users.push(user);
+    persistStore();
+  }
+
+  return user;
 }
 
 export function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction) {
@@ -828,11 +875,12 @@ export function requireAuth(req: AuthenticatedRequest, res: Response, next: Next
     return;
   }
   if (payload.role === 'user' && typeof payload.sub === 'number') {
-    const user = db.prepare('SELECT is_frozen FROM users WHERE id = ?').get(payload.sub) as { is_frozen: number } | undefined;
-    if (!user || user.is_frozen) {
+    const user = ensureUserFromAuthPayload(payload);
+    if (user.is_frozen) {
       res.status(403).json({ error: 'Account is suspended. Contact support.' });
       return;
     }
+    payload.sub = user.id;
   }
   req.auth = payload;
   next();
@@ -1803,9 +1851,11 @@ router.post(
       }
     }
 
+    const screenshotBase64 = req.file.buffer.toString('base64');
+
     const info = db.prepare(
-      `INSERT INTO deposits (user_id, username, user_email, method, amount, reference_id, sender_account, sender_name, screenshot_filename, screenshot_mime, status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`
+      `INSERT INTO deposits (user_id, username, user_email, method, amount, reference_id, sender_account, sender_name, screenshot_filename, screenshot_mime, screenshot_data, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`
     ).run(
       req.auth.sub,
       req.auth.username,
@@ -1816,7 +1866,8 @@ router.post(
       senderAccount,
       senderName,
       safeFilename,
-      detected.mime
+      detected.mime,
+      screenshotBase64
     );
 
     logAudit(req.auth.email, 'DEPOSIT_SUBMITTED', 'deposit', String(info.lastInsertRowid), `${method.toUpperCase()} ${amount} ETB Ref:${referenceId}`, getClientIp(req));
@@ -1847,9 +1898,20 @@ router.get('/deposits/:id/screenshot', requireAuth, (req: AuthenticatedRequest, 
     res.status(403).json({ error: 'Access denied.' });
     return;
   }
+
+  res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+  res.setHeader('Cache-Control', 'no-store');
+
+  if (dep.screenshot_data) {
+    const imgBuf = Buffer.from(dep.screenshot_data, 'base64');
+    res.setHeader('Content-Type', dep.screenshot_mime || 'image/jpeg');
+    res.setHeader('Content-Disposition', 'inline');
+    res.send(imgBuf);
+    return;
+  }
+
   const safePath = resolveSafeUploadPath(dep.screenshot_filename);
   if (!safePath || !fs.existsSync(safePath)) {
-    // Generate a placeholder SVG image if local temp file was recycled
     res.setHeader('Content-Type', 'image/svg+xml');
     res.send(`<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200" viewBox="0 0 400 200">
       <rect width="400" height="200" fill="#1e293b"/>
@@ -1859,9 +1921,8 @@ router.get('/deposits/:id/screenshot', requireAuth, (req: AuthenticatedRequest, 
     return;
   }
 
-  res.setHeader('Content-Type', dep.screenshot_mime);
+  res.setHeader('Content-Type', dep.screenshot_mime || 'image/jpeg');
   res.setHeader('Content-Disposition', 'inline');
-  res.setHeader('Cache-Control', 'no-store');
   fs.createReadStream(safePath).pipe(res);
 });
 

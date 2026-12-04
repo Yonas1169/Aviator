@@ -108,6 +108,42 @@ export const DepositView: React.FC<DepositViewProps> = ({ user, onRequireAuth, o
     setStep('proof');
   };
 
+  const compressReceiptIfNeeded = async (picked: File): Promise<File> => {
+    if (picked.size <= 350 * 1024) return picked;
+    try {
+      const bitmapUrl = URL.createObjectURL(picked);
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('Image decode failed'));
+        el.src = bitmapUrl;
+      });
+      URL.revokeObjectURL(bitmapUrl);
+
+      const maxDim = 1400;
+      const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+      const targetW = Math.max(1, Math.round(img.width * scale));
+      const targetH = Math.max(1, Math.round(img.height * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = targetW;
+      canvas.height = targetH;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return picked;
+      ctx.drawImage(img, 0, 0, targetW, targetH);
+
+      const blob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.85)
+      );
+      if (blob && blob.size > 0 && blob.size < picked.size) {
+        const baseName = picked.name.replace(/\.[^.]+$/, '') || 'receipt';
+        return new File([blob], `${baseName}.jpg`, { type: 'image/jpeg' });
+      }
+      return picked;
+    } catch {
+      return picked;
+    }
+  };
+
   const handleFileChange = (picked: File | null) => {
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     if (!picked) {
@@ -115,7 +151,9 @@ export const DepositView: React.FC<DepositViewProps> = ({ user, onRequireAuth, o
       setPreviewUrl(null);
       return;
     }
-    if (!['image/png', 'image/jpeg', 'image/webp'].includes(picked.type)) {
+    const allowedMimes = ['image/png', 'image/jpeg', 'image/jpg', 'image/webp'];
+    const hasAllowedExt = /\.(png|jpe?g|webp)$/i.test(picked.name);
+    if (!allowedMimes.includes(picked.type.toLowerCase()) && !(picked.type === '' && hasAllowedExt)) {
       onToast('Please upload a PNG, JPG, or WEBP receipt screenshot.', 'error');
       return;
     }
@@ -159,11 +197,12 @@ export const DepositView: React.FC<DepositViewProps> = ({ user, onRequireAuth, o
 
     setSubmitting(true);
     try {
+      const uploadFile = await compressReceiptIfNeeded(file);
       const formData = new FormData();
       formData.append('method', selectedMethod);
       formData.append('amount', amount);
       formData.append('senderAccount', senderAccount.trim());
-      formData.append('screenshot', file);
+      formData.append('screenshot', uploadFile);
 
       await apiFetch('/api/deposits', {
         method: 'POST',

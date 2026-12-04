@@ -73,6 +73,8 @@ export interface DepositRecord {
   reviewed_by?: string;
   reviewed_at?: string | null;
   created_at: string;
+  screenshot_url?: string;
+  screenshot_data_url?: string;
 }
 
 export interface AnalyticsSummary {

@@ -10,7 +10,7 @@ import {
   UserX,
   XCircle,
 } from 'lucide-react';
-import { apiFetch, fetchAuthenticatedBlobUrl } from '../lib/api';
+import { apiFetch, fetchAuthenticatedBlobUrl, getAuthenticatedImageUrl } from '../lib/api';
 import type {
   AdminUserRow,
   AuditLogEntry,
@@ -128,6 +128,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       return;
     }
 
+    // 1. If base64 data URL is already embedded in the deposit payload, display instantly
+    if (selectedDeposit.screenshot_data_url) {
+      setScreenshotUrl(selectedDeposit.screenshot_data_url);
+      setScreenshotLoading(false);
+      return;
+    }
+
+    // 2. Fetch authenticated screenshot with fallback to direct authenticated URL
     setScreenshotLoading(true);
     fetchAuthenticatedBlobUrl(`/api/deposits/${selectedDeposit.id}/screenshot`)
       .then((objUrl) => {
@@ -139,7 +147,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         setScreenshotUrl(objUrl);
       })
       .catch(() => {
-        if (active) setScreenshotUrl(null);
+        if (active) {
+          // Direct fallback using query token
+          const directUrl = getAuthenticatedImageUrl(`/api/deposits/${selectedDeposit.id}/screenshot`);
+          setScreenshotUrl(directUrl);
+        }
       })
       .finally(() => {
         if (active) setScreenshotLoading(false);
@@ -147,9 +159,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
     return () => {
       active = false;
-      if (currentObjUrl) URL.revokeObjectURL(currentObjUrl);
+      if (currentObjUrl && currentObjUrl.startsWith('blob:')) {
+        URL.revokeObjectURL(currentObjUrl);
+      }
     };
-  }, [selectedDeposit?.id, user?.role]);
+  }, [selectedDeposit?.id, selectedDeposit?.screenshot_data_url, user?.role]);
 
   const handleAdminAuth = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -525,17 +539,46 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </div>
 
                 {/* Authenticated Screenshot Viewer */}
-                <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 flex items-center justify-center min-h-[220px]">
+                <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 flex flex-col items-center justify-center min-h-[220px] gap-2">
                   {screenshotLoading ? (
                     <span className="text-xs text-slate-500">Decrypting & loading receipt image...</span>
                   ) : screenshotUrl ? (
-                    <img
-                      src={screenshotUrl}
-                      alt={`Receipt ${selectedDeposit.reference_id}`}
-                      className="max-h-80 w-full object-contain rounded-lg"
-                    />
+                    <>
+                      <img
+                        src={screenshotUrl}
+                        alt={`Receipt ${selectedDeposit.reference_id}`}
+                        className="max-h-80 w-full object-contain rounded-lg shadow-xs"
+                        onError={() => {
+                          const directUrl = getAuthenticatedImageUrl(`/api/deposits/${selectedDeposit.id}/screenshot`);
+                          if (screenshotUrl !== directUrl) {
+                            setScreenshotUrl(directUrl);
+                          }
+                        }}
+                      />
+                      <div className="w-full flex items-center justify-between text-[11px] pt-1 border-t border-slate-200/60">
+                        <span className="text-slate-500 font-mono">Ref: {selectedDeposit.reference_id}</span>
+                        <a
+                          href={getAuthenticatedImageUrl(`/api/deposits/${selectedDeposit.id}/screenshot`)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="font-semibold text-blue-600 hover:text-blue-800 underline inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          Open Original Image ↗
+                        </a>
+                      </div>
+                    </>
                   ) : (
-                    <span className="text-xs text-rose-600 font-medium">Receipt image unavailable.</span>
+                    <div className="text-center space-y-1.5 py-4">
+                      <span className="text-xs text-rose-600 font-medium block">Receipt image preview unavailable.</span>
+                      <a
+                        href={getAuthenticatedImageUrl(`/api/deposits/${selectedDeposit.id}/screenshot`)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-xs font-semibold text-blue-600 hover:text-blue-800 underline inline-block"
+                      >
+                        Try Opening Receipt Directly ↗
+                      </a>
+                    </div>
                   )}
                 </div>
 

@@ -53,15 +53,30 @@ export async function apiFetch<T>(url: string, options: RequestInit = {}): Promi
   return data as T;
 }
 
-export async function fetchAuthenticatedBlobUrl(url: string): Promise<string> {
-  const headers = new Headers();
-  if (memoryToken) {
-    headers.set('Authorization', `Bearer ${memoryToken}`);
-  }
-  const res = await fetch(resolveApiUrl(url), { headers });
-  if (!res.ok) {
-    throw new Error('Could not load receipt screenshot.');
-  }
-  const blob = await res.blob();
-  return URL.createObjectURL(blob);
+export function getAuthenticatedImageUrl(url: string): string {
+  const resolved = resolveApiUrl(url);
+  if (!memoryToken) return resolved;
+  const sep = resolved.includes('?') ? '&' : '?';
+  return `${resolved}${sep}token=${encodeURIComponent(memoryToken)}`;
 }
+
+export async function fetchAuthenticatedBlobUrl(url: string): Promise<string> {
+  const authUrl = getAuthenticatedImageUrl(url);
+  try {
+    const headers = new Headers();
+    if (memoryToken) {
+      headers.set('Authorization', `Bearer ${memoryToken}`);
+    }
+    const res = await fetch(authUrl, { headers });
+    if (res.ok) {
+      const blob = await res.blob();
+      if (blob.size > 0) {
+        return URL.createObjectURL(blob);
+      }
+    }
+  } catch (err) {
+    console.warn('Blob fetch failed, falling back to direct authenticated URL:', err);
+  }
+  return authUrl;
+}
+
